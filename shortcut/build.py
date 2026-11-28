@@ -153,6 +153,7 @@ def write_shops_cherri(shops):
     for shop in reversed(shops):
         lines.append(f"if @subtitle contains {cherri_string(shop['match'])} {{")
         lines.append(f"    @shop = {cherri_string(shop['name'])}")
+        lines.append('    @shopMatched = "yes"')
         lines.append("}")
     SHOPS_CHERRI.write_text("\n".join(lines) + "\n", encoding="utf-8")
 

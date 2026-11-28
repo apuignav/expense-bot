@@ -11,6 +11,7 @@ An Apple Shortcut that sends each Apple Pay payment to the family group as an `/
 5. Shows a notification if something goes wrong, so the expense can be added by hand:
     - If the body has no amount or no currency, nothing is sent. The notification shows the subtitle and the body.
     - If Telegram replies with `ok` not true, the notification shows the message and the error description.
+6. Adds a line to the Apple Notes note "Wallet payments" when the payment needs attention: the shop is not in `shops.json`, the body has no amount, or Telegram refused the message. The line is `<date> | <subtitle> | <body> | <status>`. Use these lines to add shops to `shops.json`. Payments that match a shop and are sent are not logged.
 
 ## Build
 
@@ -66,3 +67,7 @@ Open the built `.shortcut` file on the iPhone and add it. The Shortcuts app asks
 ## Wallet trigger
 
 The Shortcut reads the subtitle and the body of a notification from the Wallet app. iOS removes the trigger when it imports a Shortcut file, so add it by hand after each import: open the Shortcut, add a trigger for notifications from the Wallet app, and make sure that the Subtitle and Body inputs show the notification icon. You do not need a separate automation.
+
+## Log note
+
+Before the first import, make a note with the name "Wallet payments" in Apple Notes. The link from the "Append to Note" action to the note also does not survive an import. After each import, open the last action of the Shortcut and select the "Wallet payments" note. To test the setup, run the Shortcut with the play button: the body is empty, so it adds a `not parsed` line to the note and sends nothing.
