@@ -24,7 +24,14 @@ const shopName = trimWhitespace(shopCollapsed)
 const currencyMatches = matchText('\b([A-Za-z]{3})\b', @body)
 const amountMatches = matchText('([0-9][0-9\'’ \x{00A0}.,]*)', @body)
 
-if currencyMatches && amountMatches {
+// Nested Ifs rather than "currencyMatches && amountMatches": this is the form tested on the phone
+@parsed = "no"
+if currencyMatches {
+    if amountMatches {
+        @parsed = "yes"
+    }
+}
+if @parsed == "yes" {
     const currencyRaw = getMatchGroup(currencyMatches, 1)
     const currency = uppercase(currencyRaw)
     const amountRaw = getMatchGroup(amountMatches, 1)
