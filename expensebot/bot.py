@@ -7,6 +7,7 @@
 # =============================================================================
 """First take at bot."""
 
+import asyncio
 from functools import wraps
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -25,8 +26,9 @@ import unicodedata
 import yaml
 
 import telegram
+from telegram.constants import ParseMode
 from telegram.ext import (
-    Updater, CommandHandler, MessageHandler, CallbackQueryHandler, Filters
+    Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters
 )
 from gspread.exceptions import APIError
 
@@ -69,7 +71,7 @@ class ExpenseBot:
     """Telegram bot for expense tracking."""
 
     def __init__(self, bot_config, state_path=None):
-        """Initialize the updater."""
+        """Initialize the bot."""
         self._config = bot_config
         self._state_path = state_path
         self._authorized_ids = bot_config["credentials"]["telegram"]["authorized-ids"]
@@ -93,7 +95,7 @@ class ExpenseBot:
         self._history_refresh_attempted_at = None
         self._pending_categories = {}
         self._pending_categories_lock = Lock()
-        self._updater = self.create_bot()
+        self._application = self.create_bot()
         categories = self.get_expense_categories()
         self._parser = ExpenseParser(categories)
         if self._history_enabled:
@@ -111,29 +113,29 @@ class ExpenseBot:
 
         def restricted(func):
             @wraps(func)
-            def wrapped(update, context, *args, **kwargs):
+            async def wrapped(update, context, *args, **kwargs):
                 user_id = update.effective_user.id
                 if user_id not in self._authorized_ids:
-                    context.bot.send_message(
+                    await context.bot.send_message(
                         chat_id=update.message.chat_id, text="Unauthorized user"
                     )
                     logging.error("Unauthorized access denied for %s.", user_id)
                     return
-                return func(update, context, *args, **kwargs)
+                return await func(update, context, *args, **kwargs)
 
             return wrapped
 
         @restricted
-        def cb_ping(update, context):
+        async def cb_ping(update, context):
             """Get started."""
             logging.debug("Got ping command")
-            context.bot.send_message(chat_id=update.message.chat_id, text="Pong!")
+            await context.bot.send_message(chat_id=update.message.chat_id, text="Pong!")
 
         @restricted
-        def cb_set_currency(update, context):
+        async def cb_set_currency(update, context):
             """Set default currency."""
             if not context.args:
-                context.bot.send_message(
+                await context.bot.send_message(
                     chat_id=update.message.chat_id,
                     text="Usage: /setCurrency CHF|EUR",
                 )
@@ -149,38 +151,38 @@ class ExpenseBot:
                     out = "Could not save the currency setting; it was not changed."
             else:
                 out = "Unknown currency {}".format(currency)
-            context.bot.send_message(chat_id=update.message.chat_id, text=out)
+            await context.bot.send_message(chat_id=update.message.chat_id, text=out)
 
         @restricted
-        def cb_get_currency(update, context):
+        async def cb_get_currency(update, context):
             """Get default currency."""
             logging.debug("Getting default currency")
-            context.bot.send_message(
+            await context.bot.send_message(
                 chat_id=update.message.chat_id,
                 text="Default input currency is {}".format(self._default_currency),
             )
 
         @restricted
-        def cb_categories(update, context):
+        async def cb_categories(update, context):
             """Get expense categories."""
             logging.debug("Getting categories")
             try:
-                categories = self.get_expense_categories()
+                categories = await asyncio.to_thread(self.get_expense_categories)
                 self._parser.set_categories(categories)
                 out = "\n".join(categories)
             except APIError:
                 logging.exception("Google Sheets unavailable while loading categories")
                 out = "Google Sheets is temporarily unavailable. Please try again later."
-            context.bot.send_message(chat_id=update.message.chat_id, text=out)
+            await context.bot.send_message(chat_id=update.message.chat_id, text=out)
 
         @restricted
-        def cb_test(update, context):
+        async def cb_test(update, context):
             """Test expense parsing."""
             expense_text = " ".join(context.args)
             logging.debug("Testing message '%s'", expense_text)
             try:
-                concept, value, currency, category, date = self.parse_expense(
-                    expense_text
+                concept, value, currency, category, date = await asyncio.to_thread(
+                    self.parse_expense, expense_text
                 )
                 value = "{} {}".format(value, currency)
                 out = (
@@ -190,16 +192,16 @@ class ExpenseBot:
                 )
             except ValueError as error:
                 out = "_Test_ Adding expense failed -> {}".format(error)
-            context.bot.send_message(
+            await context.bot.send_message(
                 chat_id=update.message.chat_id,
                 text=out,
-                parse_mode=telegram.ParseMode.MARKDOWN,
+                parse_mode=ParseMode.MARKDOWN,
             )
 
         @restricted
-        def cb_messages(update, context):
+        async def cb_messages(update, context):
             """Answer text messages."""
-            self.process_expense_text(
+            await self.process_expense_text(
                 context.bot,
                 update.message.chat_id,
                 update.effective_user.id,
@@ -207,9 +209,9 @@ class ExpenseBot:
             )
 
         @restricted
-        def cb_add(update, context):
+        async def cb_add(update, context):
             """Add the expenses written after the /add command."""
-            self.process_expense_text(
+            await self.process_expense_text(
                 context.bot,
                 update.message.chat_id,
                 update.effective_user.id,
@@ -218,26 +220,24 @@ class ExpenseBot:
 
         if not bot_config:
             bot_config = self._config["credentials"]["telegram"]
-        updater = Updater(token=bot_config["token"], use_context=True)
+        application = Application.builder().token(bot_config["token"]).build()
         # Add start command handler
-        updater.dispatcher.add_handler(CommandHandler("ping", cb_ping))
-        updater.dispatcher.add_handler(CommandHandler("categories", cb_categories))
-        updater.dispatcher.add_handler(
-            CommandHandler("setCurrency", cb_set_currency, pass_args=True)
-        )
-        updater.dispatcher.add_handler(CommandHandler("getCurrency", cb_get_currency))
-        updater.dispatcher.add_handler(CommandHandler("test", cb_test, pass_args=True))
-        updater.dispatcher.add_handler(CommandHandler("add", cb_add))
-        updater.dispatcher.add_handler(
+        application.add_handler(CommandHandler("ping", cb_ping))
+        application.add_handler(CommandHandler("categories", cb_categories))
+        application.add_handler(CommandHandler("setCurrency", cb_set_currency))
+        application.add_handler(CommandHandler("getCurrency", cb_get_currency))
+        application.add_handler(CommandHandler("test", cb_test))
+        application.add_handler(CommandHandler("add", cb_add))
+        application.add_handler(
             CallbackQueryHandler(
                 self.handle_category_callback,
                 pattern="^{}".format(CATEGORY_CALLBACK_PREFIX),
             )
         )
         # Add message handler
-        updater.dispatcher.add_handler(MessageHandler(Filters.text, cb_messages))
-        updater.dispatcher.add_error_handler(self.on_error)
-        return updater
+        application.add_handler(MessageHandler(filters.TEXT, cb_messages))
+        application.add_error_handler(self.on_error)
+        return application
 
     @staticmethod
     def command_argument_text(message_text):
@@ -247,7 +247,7 @@ class ExpenseBot:
             return ""
         return parts[1]
 
-    def process_expense_text(self, telegram_bot, chat_id, user_id, text):
+    async def process_expense_text(self, telegram_bot, chat_id, user_id, text):
         """Save one expense per line of text and reply in the chat."""
         logging.debug("Got message")
         out = ""
@@ -255,7 +255,7 @@ class ExpenseBot:
         for expense_text in text.split("\n"):
             logging.info("Got expense -> %s", expense_text)
             try:
-                expense = self._save_expense(expense_text)
+                expense = await asyncio.to_thread(self._save_expense, expense_text)
                 if out:
                     out += "\n"
                 out += "Added expense of {} in '{}' in category '{}' on {}".format(
@@ -278,16 +278,16 @@ class ExpenseBot:
                     "Google Sheets is temporarily unavailable; saving this expense "
                     "could not be confirmed. Please check the sheet before retrying."
                 )
-        telegram_bot.send_message(
+        await telegram_bot.send_message(
             chat_id=chat_id,
             text=out,
-            parse_mode=telegram.ParseMode.MARKDOWN,
+            parse_mode=ParseMode.MARKDOWN,
         )
         for expense in undefined_expenses:
-            self.send_category_prompt(telegram_bot, chat_id, user_id, expense)
+            await self.send_category_prompt(telegram_bot, chat_id, user_id, expense)
 
     @staticmethod
-    def on_error(update, context):
+    async def on_error(update, context):
         """Log errors delivered by the Telegram dispatcher."""
         logging.error(
             "Unhandled Telegram error while processing update %r",
@@ -540,12 +540,12 @@ class ExpenseBot:
         ])
         return telegram.InlineKeyboardMarkup(rows)
 
-    def send_category_prompt(self, telegram_bot, chat_id, user_id, expense):
+    async def send_category_prompt(self, telegram_bot, chat_id, user_id, expense):
         """Offer category buttons for an expense already saved as undefined."""
         token = self._register_category_selection(expense, user_id)
         if token is None:
             logging.warning("Cannot offer category correction without categories")
-            telegram_bot.send_message(
+            await telegram_bot.send_message(
                 chat_id=chat_id,
                 text=(
                     "Category is undefined and no category choices are available. "
@@ -554,7 +554,7 @@ class ExpenseBot:
             )
             return
         pending = self._pending_category_selection(token)
-        telegram_bot.send_message(
+        await telegram_bot.send_message(
             chat_id=chat_id,
             text="Choose a category for '{} — {}':".format(
                 expense.concept, expense.value
@@ -602,25 +602,25 @@ class ExpenseBot:
         )
         self.record_category_history(expense.concept, category)
 
-    def handle_category_callback(self, update, context):
+    async def handle_category_callback(self, update, context):
         """Apply an inline category selection to a saved undefined expense."""
         query = update.callback_query
         user_id = update.effective_user.id
         if user_id not in self._authorized_ids:
             logging.error("Unauthorized category correction denied for %s.", user_id)
-            query.answer("Unauthorized user", show_alert=True)
+            await query.answer("Unauthorized user", show_alert=True)
             return
 
         callback = query.data[len(CATEGORY_CALLBACK_PREFIX):]
         try:
             token, choice = callback.rsplit(":", 1)
         except ValueError:
-            query.answer("This category choice is invalid.", show_alert=True)
+            await query.answer("This category choice is invalid.", show_alert=True)
             return
 
         pending = self._pending_category_selection(token)
         if pending is None:
-            query.answer(
+            await query.answer(
                 "This category choice has expired or was already used.",
                 show_alert=True,
             )
@@ -629,13 +629,13 @@ class ExpenseBot:
         if choice == "skip":
             pending = self._claim_category_selection(token)
             if pending is None:
-                query.answer(
+                await query.answer(
                     "This category choice has expired or was already used.",
                     show_alert=True,
                 )
                 return
-            query.answer("Expense left undefined")
-            query.edit_message_text(
+            await query.answer("Expense left undefined")
+            await query.edit_message_text(
                 "Left '{}' ({}) in category '{}'.".format(
                     pending.expense.concept,
                     pending.expense.value,
@@ -650,29 +650,31 @@ class ExpenseBot:
                 raise IndexError
             category = pending.categories[choice_index]
         except (ValueError, IndexError):
-            query.answer("This category choice is invalid.", show_alert=True)
+            await query.answer("This category choice is invalid.", show_alert=True)
             return
 
         pending = self._claim_category_selection(token)
         if pending is None:
-            query.answer(
+            await query.answer(
                 "This category choice has expired or was already used.",
                 show_alert=True,
             )
             return
         try:
-            self.update_expense_category(pending.expense, category)
+            await asyncio.to_thread(
+                self.update_expense_category, pending.expense, category
+            )
         except APIError:
             logging.exception("Google Sheets unavailable during category correction")
             self._restore_category_selection(token, pending)
-            query.answer(
+            await query.answer(
                 "Google Sheets is temporarily unavailable; please try again.",
                 show_alert=True,
             )
             return
 
-        query.answer("Category updated")
-        query.edit_message_text(
+        await query.answer("Category updated")
+        await query.edit_message_text(
             "Updated '{}' ({}) to category '{}'.".format(
                 pending.expense.concept, pending.expense.value, category
             )
@@ -766,10 +768,9 @@ class ExpenseBot:
     def start(self):
         """Start running."""
         logging.info("Starting Telegram polling")
-        self._updater.start_polling()
         logging.info("Expense bot is ready and polling for updates")
         try:
-            self._updater.idle()
+            self._application.run_polling()
         finally:
             logging.info("Expense bot stopped")
 
