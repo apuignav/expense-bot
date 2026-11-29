@@ -4,11 +4,15 @@
 import datetime
 import os
 import tempfile
+import threading
 import time
 import unittest
 from collections import Counter
 from threading import Lock
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
+
+import telegram
+from telegram.ext import CommandHandler, MessageHandler
 
 from gspread.exceptions import APIError
 
@@ -118,7 +122,7 @@ class ExpenseCategoriesTest(unittest.TestCase):
         self.assertEqual(["Impuestos", "Otros"], categories)
 
 
-class CategorySelectionTest(unittest.TestCase):
+class CategorySelectionTest(unittest.IsolatedAsyncioTestCase):
 
     def make_bot(self):
         bot = ExpenseBot.__new__(ExpenseBot)
@@ -145,11 +149,11 @@ class CategorySelectionTest(unittest.TestCase):
         )
 
     @patch("expensebot.bot.secrets.token_hex", return_value="abcdef123456")
-    def test_prompt_contains_category_buttons_and_safe_callback_data(self, _token):
+    async def test_prompt_contains_category_buttons_and_safe_callback_data(self, _token):
         bot = self.make_bot()
-        telegram_bot = Mock()
+        telegram_bot = Mock(send_message=AsyncMock())
 
-        bot.send_category_prompt(telegram_bot, 99, 7, self.expense())
+        await bot.send_category_prompt(telegram_bot, 99, 7, self.expense())
 
         call = telegram_bot.send_message.call_args
         self.assertEqual(99, call.kwargs["chat_id"])
@@ -167,7 +171,7 @@ class CategorySelectionTest(unittest.TestCase):
     @patch("expensebot.bot.gsheet.call_with_retry")
     @patch("expensebot.bot.gsheet.open_by_key")
     @patch("expensebot.bot.secrets.token_hex", return_value="abcdef123456")
-    def test_selection_updates_exact_row_and_teaches_history(
+    async def test_selection_updates_exact_row_and_teaches_history(
             self, _token, open_by_key, call_with_retry):
         bot = self.make_bot()
         worksheet = Mock()
@@ -176,10 +180,10 @@ class CategorySelectionTest(unittest.TestCase):
         open_by_key.return_value = spreadsheet
         call_with_retry.side_effect = lambda action, **_kwargs: action()
         token = bot._register_category_selection(self.expense(), 7)
-        query = Mock(data="{}{}:1".format(CATEGORY_CALLBACK_PREFIX, token))
+        query = Mock(data="{}{}:1".format(CATEGORY_CALLBACK_PREFIX, token), answer=AsyncMock(), edit_message_text=AsyncMock())
         update = Mock(callback_query=query, effective_user=Mock(id=7))
 
-        bot.handle_category_callback(update, Mock())
+        await bot.handle_category_callback(update, Mock())
 
         open_by_key.assert_called_once_with(bot._config, "sheet-id")
         spreadsheet.worksheet.assert_called_once_with("08/2026")
@@ -192,14 +196,14 @@ class CategorySelectionTest(unittest.TestCase):
         )
 
     @patch("expensebot.bot.secrets.token_hex", return_value="abcdef123456")
-    def test_sheets_failure_keeps_selection_available_for_retry(self, _token):
+    async def test_sheets_failure_keeps_selection_available_for_retry(self, _token):
         bot = self.make_bot()
         token = bot._register_category_selection(self.expense(), 7)
         bot.update_expense_category = Mock(side_effect=APIError(FakeResponse()))
-        query = Mock(data="{}{}:0".format(CATEGORY_CALLBACK_PREFIX, token))
+        query = Mock(data="{}{}:0".format(CATEGORY_CALLBACK_PREFIX, token), answer=AsyncMock(), edit_message_text=AsyncMock())
         update = Mock(callback_query=query, effective_user=Mock(id=7))
 
-        bot.handle_category_callback(update, Mock())
+        await bot.handle_category_callback(update, Mock())
 
         self.assertIn(token, bot._pending_categories)
         query.answer.assert_called_once_with(
@@ -209,43 +213,43 @@ class CategorySelectionTest(unittest.TestCase):
         query.edit_message_text.assert_not_called()
 
     @patch("expensebot.bot.secrets.token_hex", return_value="abcdef123456")
-    def test_leave_undefined_dismisses_selection_without_sheet_write(self, _token):
+    async def test_leave_undefined_dismisses_selection_without_sheet_write(self, _token):
         bot = self.make_bot()
         token = bot._register_category_selection(self.expense(), 7)
         bot.update_expense_category = Mock()
-        query = Mock(data="{}{}:skip".format(CATEGORY_CALLBACK_PREFIX, token))
+        query = Mock(data="{}{}:skip".format(CATEGORY_CALLBACK_PREFIX, token), answer=AsyncMock(), edit_message_text=AsyncMock())
         update = Mock(callback_query=query, effective_user=Mock(id=7))
 
-        bot.handle_category_callback(update, Mock())
+        await bot.handle_category_callback(update, Mock())
 
         bot.update_expense_category.assert_not_called()
         self.assertNotIn(token, bot._pending_categories)
         query.answer.assert_called_once_with("Expense left undefined")
 
     @patch("expensebot.bot.secrets.token_hex", return_value="abcdef123456")
-    def test_unauthorized_user_cannot_change_category(self, _token):
+    async def test_unauthorized_user_cannot_change_category(self, _token):
         bot = self.make_bot()
         token = bot._register_category_selection(self.expense(), 7)
         bot.update_expense_category = Mock()
-        query = Mock(data="{}{}:0".format(CATEGORY_CALLBACK_PREFIX, token))
+        query = Mock(data="{}{}:0".format(CATEGORY_CALLBACK_PREFIX, token), answer=AsyncMock(), edit_message_text=AsyncMock())
         update = Mock(callback_query=query, effective_user=Mock(id=8))
 
-        bot.handle_category_callback(update, Mock())
+        await bot.handle_category_callback(update, Mock())
 
         bot.update_expense_category.assert_not_called()
         self.assertIn(token, bot._pending_categories)
         query.answer.assert_called_once_with("Unauthorized user", show_alert=True)
 
     @patch("expensebot.bot.secrets.token_hex", return_value="abcdef123456")
-    def test_other_authorized_user_can_answer_selection(self, _token):
+    async def test_other_authorized_user_can_answer_selection(self, _token):
         bot = self.make_bot()
         bot._authorized_ids = [7, 8]
         bot.update_expense_category = Mock()
         token = bot._register_category_selection(self.expense(), 7)
-        query = Mock(data="{}{}:1".format(CATEGORY_CALLBACK_PREFIX, token))
+        query = Mock(data="{}{}:1".format(CATEGORY_CALLBACK_PREFIX, token), answer=AsyncMock(), edit_message_text=AsyncMock())
         update = Mock(callback_query=query, effective_user=Mock(id=8))
 
-        bot.handle_category_callback(update, Mock())
+        await bot.handle_category_callback(update, Mock())
 
         bot.update_expense_category.assert_called_once_with(
             self.expense(), "Ocio"
@@ -276,7 +280,7 @@ class CategorySelectionTest(unittest.TestCase):
         self.assertNotIn("expired", bot._pending_categories)
 
 
-class AddCommandTest(unittest.TestCase):
+class AddCommandTest(unittest.IsolatedAsyncioTestCase):
 
     def make_bot(self):
         bot = ExpenseBot.__new__(ExpenseBot)
@@ -289,14 +293,12 @@ class AddCommandTest(unittest.TestCase):
 
     @staticmethod
     def handlers(bot):
-        with patch("expensebot.bot.Updater") as updater:
-            bot.create_bot()
-        added = updater.return_value.dispatcher.add_handler.call_args_list
-        return [call.args[0] for call in added]
+        application = bot.create_bot()
+        return list(application.handlers[0])
 
     def add_callback(self, bot):
         for handler in self.handlers(bot):
-            if "add" in getattr(handler, "command", []):
+            if "add" in getattr(handler, "commands", []):
                 return handler.callback
         self.fail("No /add handler registered")
 
@@ -319,22 +321,26 @@ class AddCommandTest(unittest.TestCase):
             effective_user=Mock(id=user_id),
         )
 
+    @staticmethod
+    def context():
+        return Mock(bot=Mock(send_message=AsyncMock()))
+
     def test_invest_command_is_gone_and_add_is_registered(self):
         commands = [
             command
             for handler in self.handlers(self.make_bot())
-            for command in getattr(handler, "command", [])
+            for command in getattr(handler, "commands", [])
         ]
         self.assertIn("add", commands)
         self.assertNotIn("invest", commands)
         self.assertFalse(hasattr(ExpenseBot, "add_investment"))
 
-    def test_single_line_with_bot_suffix(self):
+    async def test_single_line_with_bot_suffix(self):
         bot = self.make_bot()
         bot._save_expense = Mock(return_value=self.saved("Coop"))
-        context = Mock()
+        context = self.context()
 
-        self.add_callback(bot)(
+        await self.add_callback(bot)(
             self.update("/add@expenser_bot Coop 12.50CHF"), context
         )
 
@@ -346,14 +352,14 @@ class AddCommandTest(unittest.TestCase):
             call.kwargs["text"],
         )
 
-    def test_several_lines_keep_one_expense_per_line(self):
+    async def test_several_lines_keep_one_expense_per_line(self):
         bot = self.make_bot()
         bot._save_expense = Mock(
             side_effect=[self.saved("Coop"), self.saved("Migros")]
         )
-        context = Mock()
+        context = self.context()
 
-        self.add_callback(bot)(
+        await self.add_callback(bot)(
             self.update("/add@expenser_bot Coop 12.50CHF\nMigros 5CHF"), context
         )
 
@@ -364,14 +370,14 @@ class AddCommandTest(unittest.TestCase):
         text = context.bot.send_message.call_args.kwargs["text"]
         self.assertEqual(2, len(text.split("\n")))
 
-    def test_failed_line_gets_its_own_reply_line(self):
+    async def test_failed_line_gets_its_own_reply_line(self):
         bot = self.make_bot()
         bot._save_expense = Mock(
             side_effect=[self.saved("Coop"), ValueError("no amount")]
         )
-        context = Mock()
+        context = self.context()
 
-        self.add_callback(bot)(
+        await self.add_callback(bot)(
             self.update("/add@expenser_bot Coop 12.50CHF\nMigros"), context
         )
 
@@ -384,31 +390,90 @@ class AddCommandTest(unittest.TestCase):
             text.split("\n"),
         )
 
-    def test_add_without_bot_suffix_and_undefined_category_prompts(self):
+    async def test_add_without_bot_suffix_and_undefined_category_prompts(self):
         bot = self.make_bot()
         expense = self.saved("Amazon", category="Undefined")
         bot._save_expense = Mock(return_value=expense)
-        bot.send_category_prompt = Mock()
-        context = Mock()
+        bot.send_category_prompt = AsyncMock()
+        context = self.context()
 
-        self.add_callback(bot)(self.update("/add Amazon 22CHF", user_id=7), context)
+        await self.add_callback(bot)(self.update("/add Amazon 22CHF", user_id=7), context)
 
         bot._save_expense.assert_called_once_with("Amazon 22CHF")
         bot.send_category_prompt.assert_called_once_with(
             context.bot, 99, 7, expense
         )
 
-    def test_unauthorized_user_cannot_add(self):
+    async def test_unauthorized_user_cannot_add(self):
         bot = self.make_bot()
         bot._save_expense = Mock()
-        context = Mock()
+        context = self.context()
 
-        self.add_callback(bot)(self.update("/add Coop 5CHF", user_id=8), context)
+        await self.add_callback(bot)(self.update("/add Coop 5CHF", user_id=8), context)
 
         bot._save_expense.assert_not_called()
         self.assertEqual(
             "Unauthorized user", context.bot.send_message.call_args.kwargs["text"]
         )
+
+    @staticmethod
+    def text_update(text):
+        entities = []
+        if text.startswith("/"):
+            command = text.split()[0]
+            entities = [telegram.MessageEntity(
+                type=telegram.constants.MessageEntityType.BOT_COMMAND,
+                offset=0,
+                length=len(command),
+            )]
+        message = telegram.Message(
+            message_id=1,
+            date=datetime.datetime(2026, 8, 24),
+            chat=telegram.Chat(id=99, type="private"),
+            from_user=telegram.User(id=7, first_name="A", is_bot=False),
+            text=text,
+            entities=entities,
+        )
+        return telegram.Update(update_id=1, message=message)
+
+    def routed_handler(self, text):
+        """Return the first handler that accepts the message, as PTB does."""
+        update = self.text_update(text)
+        application = self.make_bot().create_bot()
+        update.message.set_bot(Mock(username="expenser_bot"))
+        for handler in application.handlers[0]:
+            if handler.check_update(update):
+                return handler
+        return None
+
+    def test_known_commands_go_to_command_handlers(self):
+        for text, command in [("/ping", "ping"), ("/add Coop 5CHF", "add"),
+                              ("/setCurrency EUR", "setcurrency")]:
+            handler = self.routed_handler(text)
+            self.assertIsInstance(handler, CommandHandler)
+            self.assertIn(command, handler.commands)
+
+    def test_plain_and_unknown_command_text_go_to_message_handler(self):
+        for text in ["Coop 12.50", "/unknown Coop 12.50"]:
+            self.assertIsInstance(self.routed_handler(text), MessageHandler)
+
+    async def test_sheets_work_runs_off_the_event_loop(self):
+        bot = self.make_bot()
+        loop_thread = threading.get_ident()
+        threads = []
+
+        def save(expense_text):
+            threads.append(threading.get_ident())
+            return self.saved("Coop")
+
+        bot._save_expense = save
+        context = self.context()
+
+        await self.add_callback(bot)(self.update("/add Coop 12.50CHF"), context)
+
+        self.assertEqual(1, len(threads))
+        self.assertNotEqual(loop_thread, threads[0])
+        context.bot.send_message.assert_awaited_once()
 
     def test_command_argument_text(self):
         extract = ExpenseBot.command_argument_text
@@ -419,15 +484,14 @@ class AddCommandTest(unittest.TestCase):
 
 class LifecycleTest(unittest.TestCase):
 
-    def test_start_polls_and_waits_for_shutdown(self):
+    def test_start_runs_polling_and_logs_lifecycle(self):
         bot = ExpenseBot.__new__(ExpenseBot)
-        bot._updater = Mock()
+        bot._application = Mock()
 
         with self.assertLogs(level="INFO") as logs:
             bot.start()
 
-        bot._updater.start_polling.assert_called_once_with()
-        bot._updater.idle.assert_called_once_with()
+        bot._application.run_polling.assert_called_once_with()
         self.assertIn("Starting Telegram polling", logs.output[0])
         self.assertIn("ready and polling", logs.output[1])
         self.assertIn("Expense bot stopped", logs.output[2])
