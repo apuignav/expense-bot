@@ -49,12 +49,16 @@ if @parsed == "yes" {
         "chat_id": "{chatId}",
         "text": "{message}"
     })
-    const ok = text("{reply['ok']}")
+    // Telegram adds error_code only when it refuses the message. Reading
+    // "ok" does not work: Shortcuts writes the boolean in the phone's
+    // language ("Yes", "Sí"), not as "true".
+    const errorCode = text("{reply['error_code']}")
+    const errorMatches = matchText('[0-9]', errorCode)
     @status = "sent"
     if @shopMatched == "no" {
         @status = "shop not in shops.json"
     }
-    if ok != "true" {
+    if errorMatches {
         const description = text("{reply['description']}")
         showNotification("{message}\n{description}", "Expense not sent")
         @status = "not sent ({description}): {message}"
