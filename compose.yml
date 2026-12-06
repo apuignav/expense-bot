@@ -4,7 +4,7 @@ services:
       context: .
     image: expense-bot:local
     container_name: expense-bot
-    restart: unless-stopped
+    restart: "no"
     init: true
     user: "${PUID:-10001}:${PGID:-10001}"
     environment:
