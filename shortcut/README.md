@@ -5,13 +5,20 @@ An Apple Shortcut that sends each Apple Pay payment to the family group as an `/
 ## What it does
 
 1. Reads the Wallet notification: the subtitle (the shop) and the body (currency and amount, for example `CHF 12.50`).
-2. Cleans the shop name. It looks up the subtitle in the shop table (`shops.json`). If the subtitle contains the `match` text of an entry, the shop name is the `name` of that entry. The first matching entry wins. If no entry matches, it keeps the full subtitle. It replaces `'` with a space, removes all digits (the bot takes the first number in the message as the amount, so `BP 1234 Zürich` would be saved as 1234), collapses repeated spaces and trims the result.
+2. Cleans the shop name. It looks up the subtitle in the shop table (`shops.json`). If the subtitle contains the `match` text of an entry, the shop name is the `name` of that entry. The first matching entry wins, and the cleanup rules below do not run. If no entry matches, the Shortcut applies these rules to the subtitle, in this order:
+    1. Remove a trailing Swiss canton code: `, ` and two capital letters at the end (`, VD`).
+    2. Remove the city, which is the word before that canton code. This only happens when step 1 found a canton code. A city with several words (`La Chaux-de-Fonds`) is cut only in part: add a `shops.json` entry for that shop.
+    3. Remove legal forms as whole words: `SA`, `AG`, `GmbH`, `Sàrl`, `Sarl`, `SARL`, `Ltd`, `SAS`, `SNC`, `KG`. The match is case sensitive, so `Sa` in `Boulangerie Sa Maison` stays.
+    4. If the name has no lowercase letter, change it to title case (`INOVIL` becomes `Inovil`). A name with mixed case stays as it is.
+    5. Replace `'` with a space, remove all digits (the bot takes the first number in the message as the amount, so `BP 1234 Zürich` would be saved as 1234), collapse repeated spaces and trim the result. This step also runs for a name from `shops.json`.
+
+    Examples: `Fnac Lausanne, VD` becomes `Fnac`, and `INOVIL SA Lausanne, VD` becomes `Inovil`. A shop that is not in `shops.json` is still sent, with the cleaned name.
 3. Turns the body into `<amount><currency>` with no space, for example `12.50CHF`. It removes thousands separators and accepts `.` or `,` as the decimal mark.
 4. Sends `/add@<bot username> <shop> <amount><currency>` to the group through the Telegram Bot API, using the sender bot.
 5. Shows a notification if something goes wrong, so the expense can be added by hand:
     - If the body has no amount or no currency, nothing is sent. The notification shows the subtitle and the body.
     - If Telegram replies with `ok` not true, the notification shows the message and the error description.
-6. Adds a line to the Apple Notes note "Wallet payments" when the payment needs attention: the shop is not in `shops.json`, the body has no amount, or Telegram refused the message. The line is `<date> | <subtitle> | <body> | <status>`. Use these lines to add shops to `shops.json`. Payments that match a shop and are sent are not logged.
+6. Adds a line to the Apple Notes note "Wallet payments" when the payment needs attention: the shop is not in `shops.json`, the body has no amount, or Telegram refused the message. The line is `<date> | <subtitle> | <body> | <shop name sent> | <status>`. Compare the subtitle with the name that was sent, and use these lines to add shops to `shops.json` when the rules give a wrong name. Payments that match a shop and are sent are not logged.
 
 ## Build
 
@@ -50,7 +57,7 @@ The shop table is in `shortcut/shops.json`. It is a list of objects with two tex
 {"match": "Coop", "name": "Coop"}
 ```
 
-If the subtitle of the notification contains `match`, the shop name is `name`. The first matching line wins, so put the more specific lines first. If no line matches, the shop name is the full subtitle.
+If the subtitle of the notification contains `match`, the shop name is `name`. The first matching line wins, so put the more specific lines first. If no line matches, the cleanup rules shorten the subtitle (see What it does).
 
 To add a shop:
 
